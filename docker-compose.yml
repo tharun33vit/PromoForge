@@ -17,6 +17,21 @@ services:
       retries: 10
       start_period: 5s
 
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: promoforge-migrate
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+    environment:
+      APP_NAME: ${APP_NAME:-PromoForge}
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-promoforge}:${POSTGRES_PASSWORD:-promoforge_dev_password}@postgres:5432/${POSTGRES_DB:-promoforge}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   backend:
     build:
       context: ./backend
@@ -32,6 +47,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
       interval: 10s

@@ -1,7 +1,7 @@
 # PromoForge — Design Document
 
 > **Target Length:** 1–2 pages (concise engineering summary per Aptos P3 guidelines).
-> **Status:** Updated through Phase 2 (Promotion Evaluation Engine verified). Sections marked *[Planned]* will be finalized in Phases 3–5.
+> **Status:** Updated through Phase 4A (Phases 0–3 Pure Engine + Phase 4A PostgreSQL 16 Database Foundation verified). Phase 5 HTTP API & load testing remain.
 
 ## 1. Problem Understanding & The Hard Core
 
@@ -23,27 +23,32 @@ PromoForge prices shopping carts across a 50-branch chain and online ordering un
 
 ## 3. Component Architecture
 
-- Implemented (Phases 1–2): `app/core/exceptions.py`, `app/domain/{cart,promotions,pricing}.py`, `app/financial/{money,allocator,refunds}.py`, `app/engine/{rule_index,eligibility,candidate_generator,compatibility,evaluator}.py` — pure, HTTP- and DB-independent modules.
-- *[Planned Phases 3–5: `app/engine/optimizer.py` (branch-and-bound), `app/versioning/`, `app/redemptions/`, API routes.]*
+- **Modular Monolith Boundaries:** `app/core/exceptions.py`, `app/domain/{cart,promotions,pricing}.py`, `app/financial/{money,allocator,refunds}.py`, `app/engine/{rule_index,eligibility,candidate_generator,compatibility,evaluator,search_state,lower_bound,optimizer,decomposed_solver,version}.py` remain 100% pure and free of HTTP/DB dependencies.
+- **Persistence Layer (Phase 4A Verified):** `app/db/{models,repositories/*,sweeper,session}.py` and `migrations/versions/20261208_0001_initial_schema.py`.
 
-## 4. Data Model
+## 4. Data Model (Phase 4A PostgreSQL 16 Schema Verified)
 
-- *[Planned PostgreSQL schema: `rule_sets`, `rule_set_versions`, `quotes`, `redemptions` — Phase 4]*
+- `rule_sets`: Logical rule-set workspace (`code` unique, `VARCHAR(3)` currency, mutable `draft_rules_json`, optimistic `draft_revision`, monotonic `next_version_number`).
+- `rule_set_versions`: Append-only immutable snapshots scoped by `(rule_set_id, version_number)` with `content_sha256` and PG trigger `trg_rule_set_versions_immutable` rejecting any `UPDATE`/`DELETE`.
+- `rule_set_activations`: Atomic active pointer per `rule_set_id`, integrity-checked by 3-column composite FK `fk_activation_version`.
+- `pricing_quotes`: Append-only persisted quotes (`trg_pricing_quotes_immutable`) recording `cart_input_json`, historical `customer_context_json`, `evaluated_at`, `engine_version`, `engine_build_id`, `optimizer_config_json`, `is_search_space_complete`, `termination_reason`, totals, lines, and trace, integrity-checked by composite FK `fk_quote_version`.
+- `promotion_redemptions`: Concurrency-safe 30-day claims keyed by `(rule_set_id, customer_id, rule_id)` (persisting across rule-set versions inside one rule set, isolated across distinct rule sets) with `RESERVED -> CONFIRMED | RELEASED | EXPIRED`, generated `TSTZRANGE`, `btree_gist` `excl_redemption_30d_window`, and DB `clock_timestamp()` triggers rejecting non-NULL initial `order_id` and terminal mutations.
 
 ## 5. Core Algorithm
 
-- **Phase 2 (Verified):** `CompiledRuleIndex` indexes rules in memory by SKU/category/order sorted by `(-priority, rule_id)`. `compute_max_bxgy_applications()` determines $K_{\text{feasible}}$ via a $G_{\text{only}}$-first witness without pruning equal-price candidate alternatives. Streaming generators enumerate unit, BXGY, bundle (deduplicated by sorted `unit_indices`), and order candidates with early-stop bounds (`1,024`/rule, `4,096`/eval) propagating `is_search_space_complete`. `evaluate_baseline()` executes a deterministic tier-aware baseline pass (not globally optimal).
-- *[Planned Phase 3: Branch-and-Bound optimal search over `PromotionCandidate`s with valid upper-bound pruning and deterministic `WORSE_TOTAL` trace reporting.]*
+- **Phases 2–3 (Verified):** `CompiledRuleIndex` indexes rules in memory by SKU/category/order. Streaming generators enumerate candidates cleanly, and `optimize_pricing()` runs exact Branch-and-Bound + guarded component decomposition (`decomposed_solver.py`) with `WORSE_TOTAL` vs conflict/ineligibility trace classification.
 
 ## 6. Consistency & Concurrency Model
 
-- **Quoting:** Read-only against an immutable in-memory `CompiledRuleIndex` snapshot.
-- **Publishing & Redemption:** *[Planned Phase 4]*
+- **Quoting:** Read-only against an immutable in-memory `CompiledRuleIndex` snapshot paired with active `(CONFIRMED / unexpired RESERVED)` `rule_id` reads before optimization.
+- **Publishing:** `SELECT ... FOR UPDATE` on `rule_sets` -> snapshot validate & compile -> insert immutable `rule_set_versions` -> atomic upsert on `rule_set_activations` + `pg_notify`.
+- **Redemption & Replay:** `pg_advisory_xact_lock(hashtextextended(rule_set_id|customer_id|rule_id, 0))` + inline `clock_timestamp()` expiry + `btree_gist` exclusion guarantee strictly 1 winner across concurrent replicas; `confirm()` rolls back cleanly before expiring stale holds in a fresh transaction (`ReservationExpiredError`); `verify_and_replay_quote()` verifies `content_sha256`, requires both `engine_version` & `engine_build_id`, and refuses deterministic recomputation claims on `TIME_LIMIT` quotes.
+- **Migrations & Cleanup:** `docker-compose.yml` runs one-shot `migrate` (`alembic upgrade head`) under a PG advisory lock (`migrations/env.py`); `ReservationExpirationSweeper` runs idempotent `FOR UPDATE SKIP LOCKED` batches.
 
 ## 7. Failure Modes & Handling
 
 - Invalid inputs raise typed `PromoForgeError` subclasses. Candidate-cap truncation sets `is_search_space_complete = False` and prohibits any optimality claim.
-- *[Planned Phases 3–5: search budget exhaustion fallback, mid-load version switch isolation, concurrent redemption conflict handling.]*
+- Search budget exhaustion returns bounded incumbent + global LB/gap; concurrent 30-day claims roll back cleanly on expiry (`ReservationExpiredError`) and serialize strictly per `(rule_set_id, customer_id, rule_id)`. Mid-load HTTP replica cache switching remains in Phase 5.
 
 ## 8. Trade-offs & Deliberate Omissions
 

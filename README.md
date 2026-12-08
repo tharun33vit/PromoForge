@@ -1,6 +1,6 @@
 # PromoForge — Intelligent Promotion & Pricing Engine (Aptos P3)
 
-> **Status:** Phase 0 (Repository, Infrastructure & Requirements Traceability). Core pricing, optimization, and versioning engines will be implemented in Phases 1–5.
+> **Status:** Phases 0–4A Complete (Financial Foundation, Promotion Evaluation Engine, Best-Price Optimizer + Component Decomposition, and PostgreSQL 16 Database Foundation). Phase 5 (HTTP pricing/versioning/redemption APIs & `200 req/s` load verification) remains.
 
 ## Overview
 
@@ -40,7 +40,27 @@ python -m pytest -v
 uvicorn app.main:app --reload --port 8000
 ```
 
-Health check: `GET http://localhost:8000/api/v1/health`
+### Running Tests
+
+```bash
+# Start PostgreSQL 16 + run Alembic migrations cleanly
+docker compose up -d postgres migrate
+
+# Unit + property + PostgreSQL 16 integration + 2-process concurrency tests
+cd backend
+.\.venv\Scripts\python.exe -m pytest -v --tb=short
+
+# Note on Windows: if a native PostgreSQL service occupies port 5432, map Docker Postgres cleanly:
+#   $env:POSTGRES_PORT="55432"; docker compose up -d postgres migrate
+#   $env:DATABASE_URL="postgresql+psycopg2://promoforge:promoforge_dev_password@127.0.0.1:55432/promoforge"
+#   .\backend\.venv\Scripts\python.exe -m pytest -v --tb=short
+```
+
+### Phase 3 In-Process Benchmarks
+
+```bash
+.\backend\.venv\Scripts\python.exe harness\benchmarks\phase3_benchmark.py
+```
 
 ### Frontend
 
@@ -65,6 +85,7 @@ docker compose up --build
 - [Architecture](docs/ARCHITECTURE.md)
 - [Architecture Decision Records](docs/DECISIONS.md)
 
-## Known Limitations (Current Phase)
+## Known Limitations & Next Steps
 
-- Phase 0 contains only the verified project skeleton, health endpoint, Docker Compose deployment, and requirements traceability. Domain, pricing, optimization, and versioning logic will be implemented in Phases 1–5.
+- FastAPI HTTP endpoints (`POST /quotes`, `GET /quotes/{id}/replay`, rule-set publish, redemption reserve/confirm) and `200 req/s` HTTP load verification are scoped for Phase 5.
+- All PostgreSQL persistence, immutable snapshots, `clock_timestamp()` transition triggers, GiST 30-day exclusions, and 2-process 200-concurrent redemption tests are implemented and verified in Phase 4A (`backend/app/db/`, `backend/migrations/`).
