@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 from app.domain.cart import Cart
 from app.domain.promotions import (
@@ -29,9 +31,18 @@ class CompiledRuleIndex:
     version: int
     currency: str
     rules_ordered: tuple[PromotionRule, ...]
-    by_sku: dict[str, tuple[int, ...]]
-    by_category: dict[str, tuple[int, ...]]
+    by_sku: Mapping[str, tuple[int, ...]]
+    by_category: Mapping[str, tuple[int, ...]]
     order_rule_orders: tuple[int, ...]
+
+    def __post_init__(self) -> None:
+        # Copy before wrapping in MappingProxyType so callers retain no mutable backing dict.
+        if not isinstance(self.by_sku, MappingProxyType):
+            object.__setattr__(self, "by_sku", MappingProxyType(dict(self.by_sku)))
+        if not isinstance(self.by_category, MappingProxyType):
+            object.__setattr__(
+                self, "by_category", MappingProxyType(dict(self.by_category))
+            )
 
     @classmethod
     def from_snapshot(cls, snapshot: RuleSetSnapshot) -> CompiledRuleIndex:
@@ -74,8 +85,10 @@ class CompiledRuleIndex:
             version=snapshot.version,
             currency=snapshot.currency,
             rules_ordered=ordered,
-            by_sku={k: tuple(v) for k, v in sku_buckets.items()},
-            by_category={k: tuple(v) for k, v in cat_buckets.items()},
+            by_sku=MappingProxyType({k: tuple(v) for k, v in sku_buckets.items()}),
+            by_category=MappingProxyType(
+                {k: tuple(v) for k, v in cat_buckets.items()}
+            ),
             order_rule_orders=tuple(order_rules),
         )
 

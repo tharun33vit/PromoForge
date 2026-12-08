@@ -8,10 +8,11 @@ import uuid
 from collections.abc import Sequence
 from typing import Any
 
-from sqlalchemy import select, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.exceptions import (
     DraftRevisionConflictError,
@@ -308,15 +309,63 @@ class RuleSetRepository:
                 )
         return version_row, snapshot
 
-    def get_active_snapshot(
+    def get_activation(
         self,
         session: Session,
         *,
-        code: str = "default",
+        rule_set_id: uuid.UUID,
+    ) -> RuleSetActivationModel | None:
+        return session.get(RuleSetActivationModel, rule_set_id)
+
+    def list_versions(
+        self,
+        session: Session,
+        *,
+        rule_set_id: uuid.UUID,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[int, list[RuleSetVersionModel]]:
+        if isinstance(limit, bool) or limit < 1 or limit > 200:
+            raise RuleValidationError("limit must be between 1 and 200")
+        if isinstance(offset, bool) or offset < 0:
+            raise RuleValidationError("offset must be >= 0")
+
+        self.get_by_id(session, rule_set_id)
+        total = int(
+            session.scalar(
+                select(func.count(RuleSetVersionModel.id)).where(
+                    RuleSetVersionModel.rule_set_id == rule_set_id
+                )
+            )
+            or 0
+        )
+        rows = list(
+            session.scalars(
+                select(RuleSetVersionModel)
+                .where(RuleSetVersionModel.rule_set_id == rule_set_id)
+                .order_by(RuleSetVersionModel.version_number.desc())
+                .limit(limit)
+                .offset(offset)
+            ).all()
+        )
+        return total, rows
+
+    def list_active_rule_set_ids(self, session: Session) -> list[uuid.UUID]:
+        stmt = select(RuleSetActivationModel.rule_set_id).order_by(
+            RuleSetActivationModel.rule_set_id.asc()
+        )
+        return list(session.scalars(stmt).all())
+
+    def _get_active_version_bundle(
+        self,
+        session: Session,
+        where_clause: ColumnElement[bool],
+        *,
+        not_found_message: str,
         verify_hash: bool = True,
-    ) -> tuple[RuleSetModel, RuleSetVersionModel, CompiledRuleIndex]:
+    ) -> tuple[RuleSetModel, RuleSetVersionModel, RuleSetActivationModel, RuleSetSnapshot]:
         stmt = (
-            select(RuleSetModel, RuleSetVersionModel)
+            select(RuleSetModel, RuleSetVersionModel, RuleSetActivationModel)
             .join(
                 RuleSetActivationModel,
                 RuleSetActivationModel.rule_set_id == RuleSetModel.id,
@@ -325,13 +374,63 @@ class RuleSetRepository:
                 RuleSetVersionModel,
                 RuleSetVersionModel.id == RuleSetActivationModel.active_version_id,
             )
-            .where(RuleSetModel.code == code.strip())
+            .where(where_clause)
         )
         result = session.execute(stmt).first()
         if result is None:
-            raise NotFoundError(f"No active published version for rule_set code={code!r}")
-        rs_row, version_row = result
+            raise NotFoundError(not_found_message)
+        rs_row, version_row, activation_row = result
         _, snapshot = self.get_version(
             session, version_id=version_row.id, verify_hash=verify_hash
+        )
+        if (
+            version_row.rule_set_id != rs_row.id
+            or activation_row.rule_set_id != rs_row.id
+            or activation_row.active_version_id != version_row.id
+            or activation_row.active_version_number != version_row.version_number
+        ):
+            raise SnapshotIntegrityError(
+                f"Active pointer mismatch for rule_set_id={rs_row.id}"
+            )
+        return rs_row, version_row, activation_row, snapshot
+
+    def get_active_version_by_id(
+        self,
+        session: Session,
+        *,
+        rule_set_id: uuid.UUID,
+        verify_hash: bool = True,
+    ) -> tuple[RuleSetModel, RuleSetVersionModel, RuleSetActivationModel, RuleSetSnapshot]:
+        return self._get_active_version_bundle(
+            session,
+            RuleSetModel.id == rule_set_id,
+            not_found_message=f"No active published version for rule_set_id={rule_set_id}",
+            verify_hash=verify_hash,
+        )
+
+    def get_active_version_by_code(
+        self,
+        session: Session,
+        *,
+        code: str = "default",
+        verify_hash: bool = True,
+    ) -> tuple[RuleSetModel, RuleSetVersionModel, RuleSetActivationModel, RuleSetSnapshot]:
+        cleaned_code = code.strip()
+        return self._get_active_version_bundle(
+            session,
+            RuleSetModel.code == cleaned_code,
+            not_found_message=f"No active published version for rule_set code={cleaned_code!r}",
+            verify_hash=verify_hash,
+        )
+
+    def get_active_snapshot(
+        self,
+        session: Session,
+        *,
+        code: str = "default",
+        verify_hash: bool = True,
+    ) -> tuple[RuleSetModel, RuleSetVersionModel, CompiledRuleIndex]:
+        rs_row, version_row, _activation, snapshot = self.get_active_version_by_code(
+            session, code=code, verify_hash=verify_hash
         )
         return rs_row, version_row, CompiledRuleIndex.from_snapshot(snapshot)

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import math
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import NotFoundError, SnapshotIntegrityError
@@ -39,6 +40,13 @@ class PersistedOptimizerConfig(BaseModel):
     max_candidates_per_rule: StrictInt = Field(default=1024, ge=1)
     max_total_candidates: StrictInt = Field(default=4096, ge=1)
     enable_decomposition: StrictBool = True
+
+    @field_validator("max_time_ms")
+    @classmethod
+    def _validate_finite_max_time_ms(cls, value: float | None) -> float | None:
+        if value is not None and (isinstance(value, bool) or not math.isfinite(value)):
+            raise ValueError("max_time_ms must be a finite positive number")
+        return value
 
 
 @dataclass(frozen=True, slots=True)

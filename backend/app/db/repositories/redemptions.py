@@ -5,14 +5,17 @@ from __future__ import annotations
 import uuid
 
 from sqlalchemy import func, or_, select, text, update
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.exceptions import (
+    CartValidationError,
     NotFoundError,
     RedemptionConflictError,
     ReservationExpiredError,
     ReservationStateError,
+    RuleValidationError,
 )
 from app.db.models import PromotionRedemptionModel
 
@@ -56,6 +59,16 @@ def _expire_stale_for_key(
 class RedemptionRepository:
     """Transactional lifecycle manager for 30-day promotion reservation claims."""
 
+    def get_redemption(
+        self,
+        session: Session,
+        redemption_id: uuid.UUID,
+    ) -> PromotionRedemptionModel:
+        row = session.get(PromotionRedemptionModel, redemption_id)
+        if row is None:
+            raise NotFoundError(f"PromotionRedemption {redemption_id} not found")
+        return row
+
     def reserve(
         self,
         session: Session,
@@ -70,14 +83,21 @@ class RedemptionRepository:
         window_days: int = 30,
         redemption_id: uuid.UUID | None = None,
     ) -> PromotionRedemptionModel:
-        cleaned_customer = customer_id.strip()
-        cleaned_rule = rule_id.strip()
+        cleaned_customer = customer_id.strip() if isinstance(customer_id, str) else ""
+        cleaned_rule = rule_id.strip() if isinstance(rule_id, str) else ""
         if not cleaned_customer:
-            raise ValueError("customer_id must be non-empty")
+            raise CartValidationError("customer_id must be a non-empty string")
         if not cleaned_rule:
-            raise ValueError("rule_id must be non-empty")
-        if ttl_seconds < 1 or window_days < 1:
-            raise ValueError("ttl_seconds and window_days must be >= 1")
+            raise RuleValidationError("rule_id must be a non-empty string")
+        if branch_id is not None and (not isinstance(branch_id, str) or not branch_id.strip()):
+            raise CartValidationError("branch_id must be a non-empty string when provided")
+        if (
+            isinstance(ttl_seconds, bool)
+            or isinstance(window_days, bool)
+            or ttl_seconds < 1
+            or window_days < 1
+        ):
+            raise RuleValidationError("ttl_seconds and window_days must be >= 1")
 
         # 1. Serialize per (rule_set_id, customer_id, rule_id)
         _acquire_redemption_advisory_lock(
@@ -159,8 +179,8 @@ class RedemptionRepository:
         expiry exception), rolls back cleanly before expiring the stale row in a separate
         fresh transaction, never issuing SQL in an aborted PostgreSQL transaction.
         """
-        if order_id is not None and not order_id.strip():
-            raise ValueError("order_id cannot be blank when provided")
+        if order_id is not None and (not isinstance(order_id, str) or not order_id.strip()):
+            raise CartValidationError("order_id cannot be blank when provided")
         cleaned_order_id = order_id.strip() if order_id is not None else None
 
         existing = session.get(PromotionRedemptionModel, redemption_id)
@@ -200,6 +220,7 @@ class RedemptionRepository:
             trigger_failed = True
 
         if updated is not None:
+            session.refresh(updated)
             return updated
 
         # Always roll back cleanly before issuing any follow-up SQL (separate expiration tx)
@@ -207,6 +228,16 @@ class RedemptionRepository:
 
         if session_factory is not None:
             with session_factory() as cleanup_session:
+                final_status = self._expire_stale_and_read_status(
+                    cleanup_session,
+                    redemption_id=redemption_id,
+                    rule_set_id=rs_id,
+                    customer_id=cust_id,
+                    rule_id=r_id,
+                )
+                cleanup_session.commit()
+        elif isinstance(session.get_bind(), Engine):
+            with Session(bind=session.get_bind(), expire_on_commit=False) as cleanup_session:
                 final_status = self._expire_stale_and_read_status(
                     cleanup_session,
                     redemption_id=redemption_id,
@@ -225,7 +256,7 @@ class RedemptionRepository:
             )
             session.commit()
 
-        if trigger_failed or final_status == "EXPIRED":
+        if final_status == "EXPIRED" or (trigger_failed and final_status == "RESERVED"):
             raise ReservationExpiredError("409 ReservationExpired")
         raise ReservationStateError(
             f"Reservation {redemption_id} cannot be confirmed from state {final_status}"
@@ -292,6 +323,7 @@ class RedemptionRepository:
             raise ReservationStateError(
                 f"Reservation {redemption_id} cannot be released from state {state}"
             )
+        session.refresh(released)
         return released
 
     def list_active_redeemed_rule_ids(
