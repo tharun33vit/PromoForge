@@ -42,6 +42,10 @@ services:
       APP_ENV: ${APP_ENV:-development}
       DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-promoforge}:${POSTGRES_PASSWORD:-promoforge_dev_password}@postgres:5432/${POSTGRES_DB:-promoforge}
       OPTIMIZER_SEARCH_BUDGET: ${OPTIMIZER_SEARCH_BUDGET:-10000}
+      RULE_CACHE_REFRESH_INTERVAL_SECONDS: ${RULE_CACHE_REFRESH_INTERVAL_SECONDS:-2.0}
+      DEFAULT_REDEMPTION_TTL_SECONDS: ${DEFAULT_REDEMPTION_TTL_SECONDS:-900}
+      SWEEPER_ENABLED: ${SWEEPER_ENABLED:-true}
+      SWEEPER_INTERVAL_SECONDS: ${SWEEPER_INTERVAL_SECONDS:-60.0}
     ports:
       - "8000:8000"
     depends_on:
@@ -50,7 +54,7 @@ services:
       migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/ready"]
       interval: 10s
       timeout: 5s
       retries: 5

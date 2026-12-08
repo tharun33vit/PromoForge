@@ -59,6 +59,26 @@ class ActiveRuleSetBundle:
     snapshot: RuleSetSnapshot
 
 
+@dataclass(frozen=True, slots=True)
+class RuleSetListPage:
+    """Paginated list of rule sets paired with active version pointers."""
+
+    total: int
+    limit: int
+    offset: int
+    items: tuple[RuleSetState, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class HistoricalRuleSetVersionBundle:
+    """Verified historical immutable rule-set version with active flag."""
+
+    rule_set: RuleSetModel
+    version: RuleSetVersionModel
+    active_version: RuleSetActivationModel | None
+    snapshot: RuleSetSnapshot
+
+
 def _serialize_draft_rules(
     draft_rules: Sequence[PromotionRule | dict[str, Any]],
 ) -> list[dict[str, Any]]:
@@ -142,6 +162,52 @@ class RuleSetService:
 
         return self._run_readonly(_op)
 
+    def list_rule_sets(
+        self,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> RuleSetListPage:
+        def _op(session: Session) -> RuleSetListPage:
+            total, pairs = self._repo.list_rule_sets(
+                session, limit=limit, offset=offset
+            )
+            items = tuple(
+                RuleSetState(rule_set=rs, active_version=act) for rs, act in pairs
+            )
+            return RuleSetListPage(
+                total=total,
+                limit=limit,
+                offset=offset,
+                items=items,
+            )
+
+        return self._run_readonly(_op)
+
+    def update_draft_by_code(
+        self,
+        *,
+        code: str,
+        expected_revision: int,
+        draft_rules: Sequence[PromotionRule | dict[str, Any]],
+        name: str | None = None,
+    ) -> RuleSetState:
+        raw_rules = _serialize_draft_rules(draft_rules)
+
+        def _op(session: Session) -> RuleSetState:
+            existing = self._repo.get_by_code(session, code)
+            rs = self._repo.update_draft(
+                session,
+                rule_set_id=existing.id,
+                expected_revision=expected_revision,
+                draft_rules=raw_rules,
+                name=name,
+            )
+            activation = self._repo.get_activation(session, rule_set_id=rs.id)
+            return RuleSetState(rule_set=rs, active_version=activation)
+
+        return self._run_in_tx(_op)
+
     def update_draft(
         self,
         *,
@@ -221,6 +287,109 @@ class RuleSetService:
         published = self._run_in_tx(_op)
         self._refresh_cache_after_publish(published.rule_set.id)
         return published
+
+    def publish_draft_by_code(
+        self,
+        *,
+        code: str,
+        published_by: str = "system",
+    ) -> PublishRuleSetResult:
+        """Commit and activate draft by logical rule-set code and refresh cache."""
+
+        def _op(session: Session) -> PublishRuleSetResult:
+            existing = self._repo.get_by_code(session, code)
+            version = self._repo.commit_version(
+                session,
+                rule_set_id=existing.id,
+                created_by=published_by,
+                publish=True,
+            )
+            rs = self._repo.get_by_id(session, existing.id)
+            activation = self._repo.get_activation(session, rule_set_id=existing.id)
+            if activation is None or activation.active_version_id != version.id:
+                raise NotFoundError(
+                    f"Activation missing after publish for rule_set code={code!r}"
+                )
+            return PublishRuleSetResult(
+                rule_set=rs, version=version, activation=activation
+            )
+
+        published = self._run_in_tx(_op)
+        self._refresh_cache_after_publish(published.rule_set.id)
+        return published
+
+    def publish_version_by_code(
+        self,
+        *,
+        code: str,
+        version_id: uuid.UUID,
+        published_by: str = "system",
+    ) -> PublishRuleSetResult:
+        """Activate an existing immutable version by rule-set code and refresh cache."""
+
+        def _op(session: Session) -> PublishRuleSetResult:
+            existing = self._repo.get_by_code(session, code)
+            activation = self._repo.publish_version(
+                session,
+                rule_set_id=existing.id,
+                version_id=version_id,
+                published_by=published_by,
+            )
+            rs = self._repo.get_by_id(session, existing.id)
+            version, _ = self._repo.get_version(
+                session, version_id=version_id, verify_hash=True
+            )
+            return PublishRuleSetResult(
+                rule_set=rs, version=version, activation=activation
+            )
+
+        published = self._run_in_tx(_op)
+        self._refresh_cache_after_publish(published.rule_set.id)
+        return published
+
+    def list_versions_by_code(
+        self,
+        *,
+        code: str,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> VersionHistoryPage:
+        def _op(session: Session) -> VersionHistoryPage:
+            rs = self._repo.get_by_code(session, code)
+            total, rows = self._repo.list_versions(
+                session, rule_set_id=rs.id, limit=limit, offset=offset
+            )
+            return VersionHistoryPage(
+                rule_set=rs,
+                total=total,
+                limit=limit,
+                offset=offset,
+                versions=tuple(rows),
+            )
+
+        return self._run_readonly(_op)
+
+    def get_version_by_code_and_number(
+        self,
+        *,
+        code: str,
+        version_number: int,
+    ) -> HistoricalRuleSetVersionBundle:
+        def _op(session: Session) -> HistoricalRuleSetVersionBundle:
+            rs, version, activation, snapshot = self._repo.get_version_by_code_and_number(
+                session,
+                code=code,
+                version_number=version_number,
+                verify_hash=True,
+            )
+            return HistoricalRuleSetVersionBundle(
+                rule_set=rs,
+                version=version,
+                active_version=activation,
+                snapshot=snapshot,
+            )
+
+        return self._run_readonly(_op)
 
     def _refresh_cache_after_publish(self, rule_set_id: uuid.UUID) -> None:
         if self._snapshot_cache is None:

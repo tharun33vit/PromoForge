@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -17,6 +18,38 @@ from app.db.repositories.quotes import QuoteRepository
 from app.db.repositories.redemptions import RedemptionRepository
 from app.db.repositories.rule_sets import RuleSetRepository
 from app.db.session import SessionLocal
+from app.domain.promotions import PromotionRule, RuleSetSnapshot
+
+
+@dataclass(frozen=True, slots=True)
+class RedemptionEligibilityResult:
+    """Validated customer 30-day promotion eligibility status."""
+
+    rule_set_id: uuid.UUID
+    rule_set_code: str
+    customer_id: str
+    rule_id: str | None
+    eligible: bool
+    active_redeemed_rule_ids: tuple[str, ...]
+
+
+def _find_30d_rule_in_snapshot(
+    snapshot: RuleSetSnapshot,
+    *,
+    rule_set_code: str,
+    version_number: int,
+    rule_id: str,
+) -> PromotionRule:
+    matching_rule = next((r for r in snapshot.rules if r.rule_id == rule_id), None)
+    if matching_rule is None:
+        raise NotFoundError(
+            f"Rule {rule_id!r} not found in rule_set {rule_set_code!r} version {version_number}"
+        )
+    if not matching_rule.customer_eligibility.once_per_30_days:
+        raise RuleValidationError(
+            f"Rule {rule_id!r} is not configured as once_per_30_days"
+        )
+    return matching_rule
 
 
 class RedemptionService:
@@ -123,17 +156,12 @@ class RedemptionService:
                     )
                 )
 
-            matching_rule = next(
-                (r for r in snapshot.rules if r.rule_id == cleaned_rule_id), None
+            _find_30d_rule_in_snapshot(
+                snapshot,
+                rule_set_code=cleaned_code,
+                version_number=version_row.version_number,
+                rule_id=cleaned_rule_id,
             )
-            if matching_rule is None:
-                raise NotFoundError(
-                    f"Rule {cleaned_rule_id!r} not found in rule_set {cleaned_code!r} version {version_row.version_number}"
-                )
-            if not matching_rule.customer_eligibility.once_per_30_days:
-                raise RuleValidationError(
-                    f"Rule {cleaned_rule_id!r} is not configured as once_per_30_days"
-                )
 
             row = self._redemption_repo.reserve(
                 session,
@@ -217,6 +245,65 @@ class RedemptionService:
                 rule_set_id=rule_set_id,
                 customer_id=customer_id,
                 include_reserved=include_reserved,
+            )
+        finally:
+            session.close()
+
+    def check_eligibility(
+        self,
+        *,
+        rule_set_code: str = "default",
+        customer_id: str,
+        rule_id: str | None = None,
+        include_reserved: bool = True,
+    ) -> RedemptionEligibilityResult:
+        """Check 30-day eligibility, validating active ruleset & rule configuration when rule_id is supplied."""
+        if not isinstance(rule_set_code, str) or not rule_set_code.strip():
+            raise RuleValidationError("rule_set_code must be a non-empty string")
+        if not isinstance(customer_id, str) or not customer_id.strip():
+            raise CartValidationError("customer_id must be a non-empty string")
+        cleaned_code = rule_set_code.strip()
+        cleaned_customer = customer_id.strip()
+
+        cleaned_rule: str | None = None
+        if rule_id is not None:
+            if not isinstance(rule_id, str) or not rule_id.strip():
+                raise RuleValidationError(
+                    "rule_id must be a non-empty string when provided"
+                )
+            cleaned_rule = rule_id.strip()
+
+        session = self._session_factory()
+        try:
+            if cleaned_rule is not None:
+                rs_row, version_row, _activation, snapshot = (
+                    self._rule_set_repo.get_active_version_by_code(
+                        session, code=cleaned_code, verify_hash=True
+                    )
+                )
+                _find_30d_rule_in_snapshot(
+                    snapshot,
+                    rule_set_code=cleaned_code,
+                    version_number=version_row.version_number,
+                    rule_id=cleaned_rule,
+                )
+            else:
+                rs_row = self._rule_set_repo.get_by_code(session, cleaned_code)
+
+            active_ids = self._redemption_repo.list_active_redeemed_rule_ids(
+                session,
+                rule_set_id=rs_row.id,
+                customer_id=cleaned_customer,
+                include_reserved=include_reserved,
+            )
+            eligible = True if cleaned_rule is None else (cleaned_rule not in active_ids)
+            return RedemptionEligibilityResult(
+                rule_set_id=rs_row.id,
+                rule_set_code=rs_row.code,
+                customer_id=cleaned_customer,
+                rule_id=cleaned_rule,
+                eligible=eligible,
+                active_redeemed_rule_ids=tuple(sorted(active_ids)),
             )
         finally:
             session.close()

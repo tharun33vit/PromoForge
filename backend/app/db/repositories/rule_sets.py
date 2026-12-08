@@ -116,10 +116,13 @@ class RuleSetRepository:
         return row
 
     def get_by_code(self, session: Session, code: str) -> RuleSetModel:
-        stmt = select(RuleSetModel).where(RuleSetModel.code == code.strip())
+        cleaned = code.strip() if isinstance(code, str) else ""
+        if not cleaned:
+            raise RuleValidationError("rule_set_code must be a non-empty string")
+        stmt = select(RuleSetModel).where(RuleSetModel.code == cleaned)
         row = session.scalar(stmt)
         if row is None:
-            raise NotFoundError(f"RuleSet code={code!r} not found")
+            raise NotFoundError(f"RuleSet code={cleaned!r} not found")
         return row
 
     def update_draft(
@@ -317,6 +320,32 @@ class RuleSetRepository:
     ) -> RuleSetActivationModel | None:
         return session.get(RuleSetActivationModel, rule_set_id)
 
+    def list_rule_sets(
+        self,
+        session: Session,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> tuple[int, list[tuple[RuleSetModel, RuleSetActivationModel | None]]]:
+        if isinstance(limit, bool) or limit < 1 or limit > 200:
+            raise RuleValidationError("limit must be between 1 and 200")
+        if isinstance(offset, bool) or offset < 0:
+            raise RuleValidationError("offset must be >= 0")
+
+        total = int(session.scalar(select(func.count(RuleSetModel.id))) or 0)
+        stmt = (
+            select(RuleSetModel, RuleSetActivationModel)
+            .outerjoin(
+                RuleSetActivationModel,
+                RuleSetActivationModel.rule_set_id == RuleSetModel.id,
+            )
+            .order_by(RuleSetModel.created_at.desc(), RuleSetModel.code.asc())
+            .limit(limit)
+            .offset(offset)
+        )
+        rows = [(rs, act) for rs, act in session.execute(stmt).all()]
+        return total, rows
+
     def list_versions(
         self,
         session: Session,
@@ -349,6 +378,33 @@ class RuleSetRepository:
             ).all()
         )
         return total, rows
+
+    def get_version_by_code_and_number(
+        self,
+        session: Session,
+        *,
+        code: str,
+        version_number: int,
+        verify_hash: bool = True,
+    ) -> tuple[RuleSetModel, RuleSetVersionModel, RuleSetActivationModel | None, RuleSetSnapshot]:
+        if isinstance(version_number, bool) or version_number < 1:
+            raise RuleValidationError("version_number must be >= 1")
+        rs_row = self.get_by_code(session, code)
+        ver_row = session.scalar(
+            select(RuleSetVersionModel).where(
+                RuleSetVersionModel.rule_set_id == rs_row.id,
+                RuleSetVersionModel.version_number == version_number,
+            )
+        )
+        if ver_row is None:
+            raise NotFoundError(
+                f"Version {version_number} not found for rule_set code={rs_row.code!r}"
+            )
+        _, snapshot = self.get_version(
+            session, version_id=ver_row.id, verify_hash=verify_hash
+        )
+        activation_row = self.get_activation(session, rule_set_id=rs_row.id)
+        return rs_row, ver_row, activation_row, snapshot
 
     def list_active_rule_set_ids(self, session: Session) -> list[uuid.UUID]:
         stmt = select(RuleSetActivationModel.rule_set_id).order_by(
@@ -415,7 +471,9 @@ class RuleSetRepository:
         code: str = "default",
         verify_hash: bool = True,
     ) -> tuple[RuleSetModel, RuleSetVersionModel, RuleSetActivationModel, RuleSetSnapshot]:
-        cleaned_code = code.strip()
+        cleaned_code = code.strip() if isinstance(code, str) else ""
+        if not cleaned_code:
+            raise RuleValidationError("rule_set_code must be a non-empty string")
         return self._get_active_version_bundle(
             session,
             RuleSetModel.code == cleaned_code,

@@ -118,6 +118,19 @@ class RedemptionResponse(BaseModel):
         )
 
 
+class RedemptionEligibilityResponse(BaseModel):
+    """Customer 30-day promotion eligibility status within a rule set."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    rule_set_id: UUID
+    rule_set_code: str
+    customer_id: str
+    rule_id: str | None = None
+    eligible: bool
+    active_redeemed_rule_ids: tuple[str, ...]
+
+
 ReservationResponse = RedemptionResponse
 ConfirmationResponse = RedemptionResponse
 ReleaseResponse = RedemptionResponse

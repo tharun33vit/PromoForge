@@ -176,6 +176,7 @@ class RuleSetPublishRequest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     published_by: str = "system"
+    version_id: UUID | None = None
 
     @field_validator("published_by")
     @classmethod
@@ -245,6 +246,58 @@ class RuleSetVersionSummaryResponse(BaseModel):
         )
 
 
+class RuleSetListResponse(BaseModel):
+    """Paginated listing of rule sets with draft and active pointers."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    total: StrictInt = Field(ge=0)
+    limit: StrictInt = Field(ge=1, le=200)
+    offset: StrictInt = Field(ge=0)
+    rule_sets: tuple[RuleSetDetailResponse, ...]
+
+
+class RuleSetVersionDetailResponse(BaseModel):
+    """Specific immutable historical rule-set version with validated rules."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    rule_set_id: UUID
+    rule_set_code: str
+    version_id: UUID
+    version_number: StrictInt = Field(ge=1)
+    currency: str
+    content_sha256: str
+    rules: tuple[PromotionRule, ...]
+    is_active: bool
+    created_by: str
+    created_at: datetime
+
+    @classmethod
+    def from_models(
+        cls,
+        *,
+        rule_set_code: str,
+        version: RuleSetVersionModel,
+        activation: RuleSetActivationModel | None = None,
+    ) -> RuleSetVersionDetailResponse:
+        parsed_rules = tuple(parse_promotion_rule(raw) for raw in version.rules_json)
+        return cls(
+            rule_set_id=version.rule_set_id,
+            rule_set_code=rule_set_code,
+            version_id=version.id,
+            version_number=version.version_number,
+            currency=version.currency,
+            content_sha256=version.content_sha256,
+            rules=parsed_rules,
+            is_active=(
+                activation is not None and activation.active_version_id == version.id
+            ),
+            created_by=version.created_by,
+            created_at=version.created_at,
+        )
+
+
 class RuleSetVersionHistoryResponse(BaseModel):
     """Paginated version history for a rule set."""
 
@@ -293,5 +346,57 @@ class ActiveRuleSetVersionResponse(BaseModel):
             rules=parsed_rules,
             published_at=activation.published_at,
             published_by=activation.published_by,
+            created_at=version.created_at,
+        )
+
+
+class RuleSetListResponse(BaseModel):
+    """Paginated listing of rule sets with draft and active pointers."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    total: StrictInt = Field(ge=0)
+    limit: StrictInt = Field(ge=1, le=200)
+    offset: StrictInt = Field(ge=0)
+    rule_sets: tuple[RuleSetDetailResponse, ...]
+
+
+class RuleSetVersionDetailResponse(BaseModel):
+    """Specific immutable historical rule-set version with validated rules."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    rule_set_id: UUID
+    rule_set_code: str
+    version_id: UUID
+    version_number: StrictInt = Field(ge=1)
+    currency: str
+    content_sha256: str
+    rules: tuple[PromotionRule, ...]
+    is_active: bool
+    created_by: str
+    created_at: datetime
+
+    @classmethod
+    def from_models(
+        cls,
+        *,
+        rule_set_code: str,
+        version: RuleSetVersionModel,
+        activation: RuleSetActivationModel | None = None,
+    ) -> RuleSetVersionDetailResponse:
+        parsed_rules = tuple(parse_promotion_rule(raw) for raw in version.rules_json)
+        return cls(
+            rule_set_id=version.rule_set_id,
+            rule_set_code=rule_set_code,
+            version_id=version.id,
+            version_number=version.version_number,
+            currency=version.currency,
+            content_sha256=version.content_sha256,
+            rules=parsed_rules,
+            is_active=(
+                activation is not None and activation.active_version_id == version.id
+            ),
+            created_by=version.created_by,
             created_at=version.created_at,
         )

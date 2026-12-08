@@ -75,7 +75,12 @@ class ReservationExpirationSweeper:
         self._stop_event = stop_event
         while not stop_event.is_set():
             try:
-                await asyncio.to_thread(self.sweep_once)
+                expired_count = await asyncio.to_thread(self.sweep_once)
+                if expired_count > 0:
+                    logger.info(
+                        "Expiration sweep expired %d stale promotion reservation(s)",
+                        expired_count,
+                    )
             except Exception as exc:
                 logger.warning("Expiration sweep tick failed cleanly: %s", exc)
                 if self._on_error is not None:
