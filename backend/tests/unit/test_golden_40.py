@@ -41,7 +41,27 @@ def test_golden_cart_scenario(case: GoldenCase) -> None:
         budget=case.budget,
         max_candidates_per_rule=case.max_candidates_per_rule,
         max_total_candidates=case.max_total_candidates,
+        enable_decomposition=True,
     )
+    res_mono = optimize_pricing(
+        case.cart,
+        index,
+        case.customer,
+        case.evaluated_at,
+        budget=case.budget,
+        max_candidates_per_rule=case.max_candidates_per_rule,
+        max_total_candidates=case.max_total_candidates,
+        enable_decomposition=False,
+    )
+    if (
+        res.quote.optimization is not None
+        and res.quote.optimization.optimality_status != OptimalityStatus.BUDGET_EXHAUSTED
+        and case.budget is None
+    ):
+        assert res.optimal_final_total_minor == res_mono.optimal_final_total_minor
+        assert res.selected_candidates == res_mono.selected_candidates
+        assert res.quote.lines == res_mono.quote.lines
+        assert res.quote.trace == res_mono.quote.trace
 
     q = res.quote
     assert q.original_total_minor == case.expected_subtotal_minor

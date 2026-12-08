@@ -27,6 +27,7 @@ from app.engine.candidate_generator import (
     PromotionCandidate,
     generate_candidates,
 )
+from app.engine.decomposed_solver import try_solve_decomposed
 from app.engine.evaluator import materialize_pricing_result
 from app.engine.lower_bound import compute_subtree_lower_bound
 from app.engine.rule_index import CompiledRuleIndex
@@ -333,6 +334,7 @@ def _run_branch_and_bound(
     init_score: object,
     max_nodes: int,
     deadline_perf: float | None,
+    prebuilt_plan: SearchPlan | None = None,
 ) -> tuple[
     int,
     tuple[PromotionCandidate, ...],
@@ -343,7 +345,11 @@ def _run_branch_and_bound(
     list[int],
 ]:
     """Execute Branch-and-Bound DFS over compiled decision groups."""
-    plan: SearchPlan = build_search_plan(candidates, n_units=len(cart.units))
+    plan: SearchPlan = (
+        prebuilt_plan
+        if prebuilt_plan is not None
+        else build_search_plan(candidates, n_units=len(cart.units))
+    )
     groups = plan.groups
     n_groups = len(groups)
     state = SearchState.from_cart(cart)
@@ -642,6 +648,7 @@ def optimize_pricing(
     budget: SearchBudget | None = None,
     max_candidates_per_rule: int = 1024,
     max_total_candidates: int = 4096,
+    enable_decomposition: bool = True,
 ) -> OptimizationResult:
     """Find the globally optimal valid promotion set using exact Branch-and-Bound."""
     t_start = time.perf_counter()
@@ -712,23 +719,49 @@ def optimize_pricing(
     if skip_search:
         budget_exhausted = True
     else:
-        (
-            best_payable,
-            best_candidates,
-            nodes_explored,
-            pruned_branches,
-            budget_exhausted,
-            abort_node_lb,
-            exhausted_frontier_lbs,
-        ) = _run_branch_and_bound(
-            cart=cart,
-            candidates=cand_gen.candidates,
-            init_payable=best_payable,
-            init_candidates=best_candidates,
-            init_score=best_score,
-            max_nodes=max_nodes,
-            deadline_perf=deadline_perf,
+        plan = build_search_plan(cand_gen.candidates, n_units=len(cart.units))
+        decomp = (
+            try_solve_decomposed(
+                cart=cart,
+                cand_gen=cand_gen,
+                plan=plan,
+                baseline_payable=best_payable,
+                baseline_candidates=best_candidates,
+                max_nodes=max_nodes,
+                deadline_perf=deadline_perf,
+                run_bnb_fn=_run_branch_and_bound,
+                replay_fn=_replay_canonical_execution,
+            )
+            if enable_decomposition
+            else None
         )
+        if decomp is not None and decomp.executed:
+            best_payable = decomp.best_payable_minor
+            best_candidates = decomp.best_candidates
+            nodes_explored = decomp.nodes_explored
+            pruned_branches = decomp.pruned_branches
+            budget_exhausted = decomp.budget_exhausted
+            abort_node_lb = decomp.abort_node_lb
+            exhausted_frontier_lbs = []
+        else:
+            (
+                best_payable,
+                best_candidates,
+                nodes_explored,
+                pruned_branches,
+                budget_exhausted,
+                abort_node_lb,
+                exhausted_frontier_lbs,
+            ) = _run_branch_and_bound(
+                cart=cart,
+                candidates=cand_gen.candidates,
+                init_payable=best_payable,
+                init_candidates=best_candidates,
+                init_score=best_score,
+                max_nodes=max_nodes,
+                deadline_perf=deadline_perf,
+                prebuilt_plan=plan,
+            )
 
     if not cand_gen.is_search_space_complete:
         status = OptimalityStatus.INCOMPLETE_CANDIDATES

@@ -31,16 +31,18 @@ from app.domain.cart import Cart, CartItem, CustomerContext  # noqa: E402
 from app.domain.pricing import OptimalityStatus  # noqa: E402
 from app.domain.promotions import parse_rule_set_snapshot  # noqa: E402
 from app.engine.candidate_generator import generate_candidates  # noqa: E402
+from app.engine.decomposed_solver import try_solve_decomposed  # noqa: E402
 from app.engine.evaluator import materialize_pricing_result  # noqa: E402
 from app.engine.optimizer import (  # noqa: E402
     SearchBudget,
     _classify_unselected_rules,
+    _replay_canonical_execution,
     _run_branch_and_bound,
     compute_greedy_incumbent,
     optimize_pricing,
 )
 from app.engine.rule_index import CompiledRuleIndex  # noqa: E402
-from app.engine.search_state import compute_score_key  # noqa: E402
+from app.engine.search_state import build_search_plan, compute_score_key  # noqa: E402
 from harness.benchmarks.phase2_benchmark import (  # noqa: E402
     build_30_line_cart,
     build_500_rule_snapshot,
@@ -305,6 +307,8 @@ def _run_single_workload_rep(
     json_ms: list[float] = []
     e2e_ms: list[float] = []
     nodes_list: list[int] = []
+    comp_counts: list[int] = []
+    largest_comps: list[int] = []
     statuses: dict[str, int] = {}
 
     for i in range(iters):
@@ -331,15 +335,34 @@ def _run_single_workload_rep(
             best_cands = base_sel
             exhausted = bool(skip_search)
         else:
-            _, best_cands, _, _, exhausted, _, _ = _run_branch_and_bound(
+            plan = build_search_plan(cand_gen.candidates, n_units=len(cart.units))
+            decomp = try_solve_decomposed(
                 cart=cart,
-                candidates=cand_gen.candidates,
-                init_payable=base_pay,
-                init_candidates=base_sel,
-                init_score=compute_score_key(base_pay, base_sel),
+                cand_gen=cand_gen,
+                plan=plan,
+                baseline_payable=base_pay,
+                baseline_candidates=base_sel,
                 max_nodes=max_nodes,
                 deadline_perf=deadline,
+                run_bnb_fn=_run_branch_and_bound,
+                replay_fn=_replay_canonical_execution,
             )
+            if decomp.executed:
+                best_cands = decomp.best_candidates
+                exhausted = decomp.budget_exhausted
+                comp_counts.append(decomp.num_components)
+                largest_comps.append(decomp.largest_component_size)
+            else:
+                _, best_cands, _, _, exhausted, _, _ = _run_branch_and_bound(
+                    cart=cart,
+                    candidates=cand_gen.candidates,
+                    init_payable=base_pay,
+                    init_candidates=base_sel,
+                    init_score=compute_score_key(base_pay, base_sel),
+                    max_nodes=max_nodes,
+                    deadline_perf=deadline,
+                    prebuilt_plan=plan,
+                )
         t3 = time.perf_counter()
         bnb_ms.append((t3 - t2) * 1000.0)
 
@@ -376,6 +399,8 @@ def _run_single_workload_rep(
         "json_ms": json_ms,
         "e2e_ms": e2e_ms,
         "nodes": nodes_list,
+        "comp_counts": comp_counts,
+        "largest_comps": largest_comps,
         "statuses": statuses,
     }
 
@@ -420,6 +445,8 @@ def run_benchmark(reps: int = 3) -> None:
             s_mat = _stats(r["mat_ms"])  # type: ignore[arg-type]
             s_json = _stats(r["json_ms"])  # type: ignore[arg-type]
             mean_n = statistics.fmean(r["nodes"]) if r["nodes"] else 0.0  # type: ignore[arg-type]
+            mean_c = statistics.fmean(r["comp_counts"]) if r["comp_counts"] else 0.0  # type: ignore[arg-type]
+            max_lc = max(r["largest_comps"]) if r["largest_comps"] else 0  # type: ignore[arg-type]
 
             run_p50s.append(s_e2e["p50"])
             run_p95s.append(s_e2e["p95"])
@@ -438,7 +465,7 @@ def run_benchmark(reps: int = 3) -> None:
                 f"max={s_e2e['max']:6.2f} mean={s_e2e['mean']:6.2f}] | "
                 f"gen={s_gen['p50']:5.2f}/{s_gen['p95']:5.2f} base={s_base['p50']:4.2f}/{s_base['p95']:4.2f} "
                 f"bnb={s_bnb['p50']:6.2f}/{s_bnb['p95']:6.2f} mat={s_mat['p50']:5.2f} json={s_json['p50']:4.2f} | "
-                f"nodes={mean_n:5.1f} sts={r['statuses']}"
+                f"nodes={mean_n:5.1f} comps={mean_c:4.1f}(max_sz={max_lc}) sts={r['statuses']}"
             )
 
         pooled_e2e = _stats(all_e2e)
