@@ -3,14 +3,26 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from pathlib import Path
+import sys
 
 import pytest
 
 from app.domain.cart import Cart, CartItem, CustomerContext
 from app.domain.pricing import OptimalityStatus, RejectionReason
 from app.domain.promotions import parse_rule_set_snapshot
-from app.engine.optimizer import SearchBudget, optimize_pricing
+from app.engine.candidate_generator import generate_candidates
+from app.engine.optimizer import SearchBudget, compute_greedy_incumbent, optimize_pricing
 from app.engine.rule_index import CompiledRuleIndex
+
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from harness.reference_solver.brute_force import (  # noqa: E402
+    brute_force_solve,
+    canonical_candidate_sort_key,
+)
 
 NOW = datetime(2026, 8, 10, tzinfo=timezone.utc)
 CTX = CustomerContext(customer_id="cust-opt")
@@ -583,3 +595,85 @@ class TestOptimizerCoreAndBaselineComparison:
         res = _opt(cart, rules)
         assert res.optimal_final_total_minor == 200
         assert [a.rule for a in res.quote.trace.applied] == ["ST-20", "ORD-600"]
+
+    def test_greedy_incumbent_preserves_phase_order_when_order_discount_exceeds_unit_discount(
+        self,
+    ) -> None:
+        # Regression: an order-level fixed discount equal to cart subtotal (saving=50)
+        # must not be pushed before a smaller unit discount (saving=1) in SearchState,
+        # which otherwise leaves rem_subtotal=-1 before the trailing percentage order rule.
+        cart = Cart(
+            currency="USD",
+            items=(
+                CartItem(
+                    line_id="L1",
+                    sku="shirt",
+                    category="apparel",
+                    quantity=1,
+                    unit_price_minor=50,
+                ),
+                CartItem(
+                    line_id="L2",
+                    sku="shirt",
+                    category="apparel",
+                    quantity=1,
+                    unit_price_minor=0,
+                ),
+            ),
+        )
+        rules = [
+            {
+                "rule_id": "R1",
+                "name": "Rule 1",
+                "stackable": False,
+                "exclusivity_group": None,
+                "priority": 0,
+                "validity": {"active": True},
+                "rule_type": "percentage",
+                "target_scope": "item",
+                "targets": ["shirt"],
+                "percent_bps": 100,
+            },
+            {
+                "rule_id": "R2",
+                "name": "Rule 2",
+                "stackable": True,
+                "exclusivity_group": None,
+                "priority": 0,
+                "validity": {"active": True},
+                "rule_type": "order_spend_threshold",
+                "threshold_minor": 0,
+                "reward": {"kind": "fixed", "amount_minor": 50},
+            },
+            {
+                "rule_id": "R3",
+                "name": "Rule 3",
+                "stackable": True,
+                "exclusivity_group": None,
+                "priority": 0,
+                "validity": {"active": True},
+                "rule_type": "nth_visit",
+                "nth_visit": 1,
+                "reward": {"kind": "percentage", "percent_bps": 100},
+            },
+        ]
+        ctx = CustomerContext(customer_id="cust-order-before-unit", monthly_visit_count=1)
+        snapshot = parse_rule_set_snapshot({"version": 1, "currency": "USD", "rules": rules})
+        index = CompiledRuleIndex.from_snapshot(snapshot)
+        gen = generate_candidates(cart, index, ctx, NOW)
+
+        greedy_sel, greedy_pay = compute_greedy_incumbent(cart, gen.candidates)
+        assert greedy_pay == 0
+        assert [c.rule.rule_id for c in greedy_sel] == ["R1", "R2"]
+
+        res_opt = optimize_pricing(cart, index, ctx, NOW, enable_decomposition=True)
+        res_mono = optimize_pricing(cart, index, ctx, NOW, enable_decomposition=False)
+        bf = brute_force_solve(cart, gen.candidates, max_candidates=14)
+
+        assert res_opt.optimal_final_total_minor == 0
+        assert res_opt.optimal_final_total_minor == res_mono.optimal_final_total_minor == bf.best_payable_minor
+        assert (
+            tuple(sorted(res_opt.selected_candidates, key=canonical_candidate_sort_key))
+            == tuple(sorted(res_mono.selected_candidates, key=canonical_candidate_sort_key))
+            == bf.best_candidates
+        )

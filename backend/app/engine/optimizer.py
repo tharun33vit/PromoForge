@@ -112,6 +112,13 @@ def _replay_canonical_execution(
     return tuple(kept), state.rem_subtotal
 
 
+def _greedy_phase_rank(cand: PromotionCandidate) -> int:
+    """Return monotonic SearchState execution phase rank (A=0, B=1, C=2)."""
+    if cand.scope == "order":
+        return 2
+    return 0 if not cand.rule.stackable else 1
+
+
 def compute_greedy_incumbent(
     cart: Cart,
     candidates: tuple[PromotionCandidate, ...],
@@ -120,6 +127,7 @@ def compute_greedy_incumbent(
     ordered = sorted(
         candidates,
         key=lambda c: (
+            _greedy_phase_rank(c),
             -c.saving_minor,
             c.application_tier,
             -c.rule.priority,
@@ -371,6 +379,9 @@ def _run_branch_and_bound(
     has_order_pct = plan.has_order_pct
     max_fixed_order_sum = plan.max_fixed_order_sum
     unit_st_chain = plan.unit_st_chain
+    has_ns_order = any(
+        g.has_non_stackable for g in groups if g.phase == "C_ORDER"
+    )
 
     def _unit_gap_survives_st(
         u: int, active_idx: int, rem_after_hi: int, gap: int
@@ -487,6 +498,7 @@ def _run_branch_and_bound(
             elif (
                 grp.group_kind == "ns_unit_slot"
                 and safe_order_margin
+                and (state.has_non_stackable_unit or not has_ns_order)
                 and (st_multi_unit_mask & grp.unit_bit) == 0
                 and grp.fast_options[0].excl_idx < 0
             ):
@@ -546,7 +558,11 @@ def _run_branch_and_bound(
         if grp.group_kind == "ns_unit_slot":
             u = grp.fast_options[0].unit_indices[0]
             u_bit = grp.unit_bit
-            unit_isolated_chain = safe_order_margin and (st_multi_unit_mask & u_bit) == 0
+            unit_isolated_chain = (
+                safe_order_margin
+                and (state.has_non_stackable_unit or not has_ns_order)
+                and (st_multi_unit_mask & u_bit) == 0
+            )
             tried_free_best_saving: int | None = None
             forced_commit_done = False
 
