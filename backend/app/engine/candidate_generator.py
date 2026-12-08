@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import combinations, product
+import time
 from typing import Literal
 
 from app.domain.cart import Cart, CartUnit, CustomerContext
@@ -440,6 +441,7 @@ def generate_candidates(
     *,
     max_candidates_per_rule: int = DEFAULT_MAX_CANDIDATES_PER_RULE,
     max_total_candidates: int = DEFAULT_MAX_TOTAL_CANDIDATES,
+    deadline_perf: float | None = None,
 ) -> CandidateGenerationResult:
     """Evaluate rule eligibility and stream bounded candidates for all relevant rules."""
     if max_candidates_per_rule <= 0 or max_total_candidates <= 0:
@@ -458,7 +460,39 @@ def generate_candidates(
     capped_rule_ids: list[str] = []
     is_complete = True
 
-    for rule_order, rule in enumerate(index.rules_ordered):
+    def _reject_unprocessed_rules(start_order: int) -> None:
+        for rem_idx in range(start_order, len(rules_ordered)):
+            rem_rule = rules_ordered[rem_idx]
+            if rem_idx not in relevant_orders:
+                rejected_rules.append(
+                    RejectedPromotion(
+                        rule=rem_rule.rule_id,
+                        reason=classify_unindexed_rule(rem_rule, evaluated_at),
+                    )
+                )
+            else:
+                verdict = evaluate_rule_eligibility(rem_rule, cart, customer, evaluated_at)
+                rejected_rules.append(
+                    RejectedPromotion(
+                        rule=rem_rule.rule_id,
+                        reason=(
+                            verdict.rejection_reason
+                            if not verdict.eligible and verdict.rejection_reason is not None
+                            else RejectionReason.BUDGET_EXHAUSTED
+                        ),
+                    )
+                )
+
+    rules_ordered = index.rules_ordered
+    for rule_order, rule in enumerate(rules_ordered):
+        if (
+            deadline_perf is not None
+            and (rule_order & 15) == 15
+            and time.perf_counter() >= deadline_perf
+        ):
+            is_complete = False
+            _reject_unprocessed_rules(rule_order)
+            break
         if rule_order not in relevant_orders:
             rejected_rules.append(
                 RejectedPromotion(
@@ -501,7 +535,17 @@ def generate_candidates(
 
         rule_emitted = 0
         rule_capped = False
+        timed_out_mid_stream = False
         for cand in stream:
+            if (
+                deadline_perf is not None
+                and (rule_emitted & 31) == 31
+                and time.perf_counter() >= deadline_perf
+            ):
+                is_complete = False
+                rule_capped = True
+                timed_out_mid_stream = True
+                break
             if (
                 rule_emitted >= max_candidates_per_rule
                 or len(all_candidates) >= max_total_candidates
@@ -521,6 +565,9 @@ def generate_candidates(
                     rule=rule.rule_id, reason=RejectionReason.ZERO_SAVING
                 )
             )
+        if timed_out_mid_stream:
+            _reject_unprocessed_rules(rule_order + 1)
+            break
 
     return CandidateGenerationResult(
         candidates=tuple(all_candidates),

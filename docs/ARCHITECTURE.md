@@ -27,3 +27,15 @@
    - Strictly isolated from `backend/app/`.
 8. **Frontend (`frontend/`)** *(Active: Phase 0 shell; Full dashboard planned: Phase 6)*
    - React 18 + TypeScript + Vite + Tailwind CSS.
+
+## Phase 3 — Best-Price Optimization Engine
+
+### Engine Modules (`backend/app/engine/`)
+- `search_state.py`: Ordered `Phase A (NS unit) -> Phase B (ST unit) -> Phase C (Order)` decision grouping (`build_decision_groups`), `FastCandidateMeta` scalar pre-extraction, canonical tie-breaking (`candidate_canonical_key`, `compute_score_key`), and reversible `SearchState` (`try_push` / `pop`).
+- `lower_bound.py`: Admissible subtree lower-bound evaluator (`compute_subtree_lower_bound`, `compute_lower_bound_breakdown`) combining per-unit `ns_cap`/`st_cap` bounds with Case 1/Case 2 non-stackable order disjunction and unclaimed exclusivity-group decomposition.
+- `optimizer.py`: Deterministic Branch-and-Bound solver (`optimize_pricing`, `SearchBudget`, `FrontierFrame`, `OptimizationResult`, `compute_greedy_incumbent`) with strict `lb > best_payable` pruning, forced-skip group advancement, Phase C equal-saving order dominance, exact global lower bound & optimality gap computation on budget exhaustion, and `WORSE_TOTAL` vs conflict/ineligibility trace classification.
+
+### Verification & Benchmark Harness (`harness/`)
+- `harness/reference_solver/brute_force.py`: Isolated $2^{|C|}$ exhaustive enumerator (`|C| <= 14`) sharing zero engine compatibility/evaluation code.
+- `harness/golden_carts/pack_40.py`: Deterministic 40-cart golden suite (`G01`–`G40`).
+- `harness/benchmarks/phase3_benchmark.py`: Multi-stage latency profiler across sparse, 25 ms bounded stress, dense, BXGY, bundle-chain, greedy-trap, and budget-exhaustion workloads.

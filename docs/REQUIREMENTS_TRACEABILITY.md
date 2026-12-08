@@ -100,3 +100,9 @@ To keep mandatory deliverables distinct from engineering choices and bonus scope
 |---|---|---|---|
 | `OPT-01` | React 18 + TypeScript + Vite + Tailwind CSS dashboard | Interactive pricing simulator, explanation explorer, rule versions, and real metrics | Phase 0 (shell), Phase 6 (UI) |
 | `OPT-02` | `Idempotency-Key` header support on redemption writes | Prevents duplicate side effects on client retries | Phases 4–5 |
+
+## Phase 3 Traceability Additions
+- **Branch-and-Bound Global Optimization (`OPT-01`, `OPT-02`, `P3-REQ-11..15`):** `backend/app/engine/optimizer.py` (`optimize_pricing`), `backend/app/engine/search_state.py`, `backend/app/engine/lower_bound.py`.
+- **Optimality Metadata & Gap Reporting (`P3-L3-01`, `P3-L3-02`):** `OptimalityStatus` and `OptimizationMetadata` in `backend/app/domain/pricing.py` (`best_lower_bound_minor`, `optimality_gap_minor`, `elapsed_ms`).
+- **Independent Reference Oracle & Differential Proof:** `harness/reference_solver/brute_force.py`, `backend/tests/property/test_optimizer_vs_bruteforce.py`, `backend/tests/unit/test_lower_bound.py`, `backend/tests/unit/test_optimizer.py`.
+- **Golden 40-Cart & Benchmark Verification:** `harness/golden_carts/pack_40.py`, `backend/tests/unit/test_golden_40.py`, `harness/benchmarks/phase3_benchmark.py`.

@@ -31,7 +31,10 @@ class OptimalityStatus(StrEnum):
     """Optimizer completion status."""
 
     OPTIMAL = "OPTIMAL"
+    FEASIBLE_NOT_PROVEN = "FEASIBLE_NOT_PROVEN"
+    BUDGET_EXHAUSTED = "BUDGET_EXHAUSTED"
     BUDGET_EXHAUSTED_FALLBACK = "BUDGET_EXHAUSTED_FALLBACK"
+    INCOMPLETE_CANDIDATES = "INCOMPLETE_CANDIDATES"
     NO_PROMOTIONS = "NO_PROMOTIONS"
 
 
@@ -74,6 +77,9 @@ class OptimizationMetadata(BaseModel):
     pruned_branches: StrictInt = Field(ge=0)
     search_budget: StrictInt = Field(ge=1)
     optimality_status: OptimalityStatus
+    best_lower_bound_minor: StrictInt | None = Field(default=None, ge=0)
+    optimality_gap_minor: StrictInt | None = Field(default=None, ge=0)
+    elapsed_ms: float | None = Field(default=None, ge=0.0)
 
 
 class UnitPricingAllocation(BaseModel):
