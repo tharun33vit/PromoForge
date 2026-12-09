@@ -2,6 +2,12 @@
 
 > **Assessment:** Aptos Intern Hiring 2027 — Problem P3 (`Promotion and pricing engine with best-price stacking`).
 
+### GitHub Repository
+
+- **Repository:** [https://github.com/tharun33vit/PromoForge](https://github.com/tharun33vit/PromoForge)
+- **Branch:** `master`
+- **Development History:** [https://github.com/tharun33vit/PromoForge/commits/master/](https://github.com/tharun33vit/PromoForge/commits/master/)
+
 ---
 
 ## 1. Overview & Architecture
@@ -174,3 +180,29 @@ Controlled HTTP measurements were executed against the single-worker Docker Comp
 3. **Eliminate engine hot-path allocations:** Follow `cProfile` evidence (`44,340` Pydantic validator calls and double baseline materialization per `60` calls) by using lightweight internal structs before final boundary serialization.
 4. **Re-run sustained `200 RPS` HTTP verification:** Execute automated `200 RPS` HTTP load + Nginx proxy saturation tests after persistence and worker changes to verify `< 50 ms` p95 end-to-end.
 5. **Add operational observability & chaos tests:** Expose structured Prometheus latency histograms per stage, automate `kill -9` container restart chaos inside CI, and implement Level 3 draft simulation (`what-if`).
+
+---
+
+### Development History and Commit Evidence
+
+PromoForge was developed incrementally across pure-domain, financial, optimization-engine, PostgreSQL persistence, FastAPI, React frontend, verification harness, and documentation phases, with full commit history preserved in the public GitHub repository:
+
+- **Repository:** [https://github.com/tharun33vit/PromoForge](https://github.com/tharun33vit/PromoForge)
+- **Commit History:** [https://github.com/tharun33vit/PromoForge/commits/master/](https://github.com/tharun33vit/PromoForge/commits/master/)
+- **Branch:** `master`
+
+The Git commit history provides direct evidence of incremental development across phases (with the GitHub commit log as the authoritative record):
+
+| Commit | Date | Summary |
+|---|---|---|
+| `6a883e5` | 2026-12-09 | docs: finalize Aptos P3 design and documentation |
+| `18b1b07` | 2026-12-09 | test(harness): add Phase 8 compliance verification scripts |
+| `8cabb13` | 2026-12-09 | feat(frontend): complete PromoForge frontend |
+| `dc61171` | 2026-12-08 | feat(api): complete Phase 5C application API and lifecycle |
+| `2a6e391` | 2026-12-08 | feat(services): add immutable rule snapshots, cache, and pricing services |
+| `6fbb401` | 2026-12-08 | feat(api): add Phase 5A schemas and error handling |
+| `6343678` | 2026-12-08 | fix(engine): preserve search phase ordering in greedy incumbent |
+| `eab80ed` | 2026-12-08 | feat(db): complete Phase 4A PostgreSQL foundation, migrations, and concurrency |
+| `7e0acb4` | 2026-12-08 | perf(engine): add guarded exclusivity-conditioned component decomposition |
+| `fd349d2` | 2026-12-08 | feat(engine): complete Phase 3 Branch-and-Bound optimizer and performance audit |
+| `336633c` | 2026-12-08 | feat(engine): complete Phase 2 promotion evaluation |
