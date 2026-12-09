@@ -1,0 +1,18 @@
+:root {
+  color-scheme: light;
+  --pf-bg-canvas: #f8fafc;
+  --pf-bg-surface: #ffffff;
+  --pf-bg-subtle: #f1f5f9;
+  --pf-border-default: #e2e8f0;
+  --pf-border-strong: #cbd5e1;
+  --pf-text-primary: #0f172a;
+  --pf-text-secondary: #475569;
+  --pf-text-muted: #64748b;
+  --pf-accent: #1d4ed8;
+  --pf-accent-hover: #1e40af;
+  --pf-accent-subtle: #eff6ff;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
